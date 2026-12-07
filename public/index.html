@@ -329,6 +329,10 @@ details.fold[open]>summary{border-bottom:1px solid var(--c-brd)}
 .sl li{margin:2px 0}
 .sl li.r{color:var(--c-red)}.sl li.a{color:#8a6100}
 
+/* upał: prognoza */
+.wxl>div{display:grid;grid-template-columns:90px 90px 1fr;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid #EDF1ED;font-size:15px}
+.wxl>div:last-child{border-bottom:0}
+
 /* rozród: wskaźniki */
 .kgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px;margin:4px 0 14px}
 .kbox{border:1px solid var(--c-brd);border-left:6px solid var(--c-grey);border-radius:8px;padding:10px 12px;background:#fff}
@@ -410,7 +414,7 @@ const firebaseConfig={
 // Na Firebase Hosting (…web.app / …firebaseapp.com) logowanie idzie przez ten sam adres – działa też w Safari i w zainstalowanej aplikacji
 if(/\.(web\.app|firebaseapp\.com)$/.test(location.hostname))firebaseConfig.authDomain=location.hostname;
 const LOCAL=!firebaseConfig.apiKey||firebaseConfig.apiKey.startsWith('WKLEJ');
-const APP_VER='0.13.0';
+const APP_VER='0.13.1';
 const FARM={id:'formela',name:'Formela Adam'};
 
 /* ===== PARSER PLIKU SOL ===== */
@@ -1837,9 +1841,11 @@ function ixBuild(){
   // dzienne podsumowanie stada
   D.herdDay={};
   for(const dt of D.dates){
-    const c=IX.days[dt].c||{};let tot=0,n=0,un=0,both=0;
-    for(const id in c){const m=c[id].m;if(!m)continue;if(id==='0'){un+=m;continue}tot+=m;n++;if(c[id].m1>0&&c[id].m2>0)both++}
-    D.herdDay[dt]={tot:tot+un,cows:n,avg:n?tot/n:null,un,both};
+    // średnia na krowę = mleko krów z pełnym dniem / ich liczba; krowy z jednym zapisanym udojem (połowa dnia) pomijam, jak w kafelkach grup
+    const c=IX.days[dt].c||{};let tot=0,n=0,un=0,both=0,fs=0,fn=0,one=0;
+    for(const id in c){const m=c[id].m;if(!m)continue;if(id==='0'){un+=m;continue}tot+=m;n++;if(c[id].m1>0&&c[id].m2>0)both++;
+      if(oneMilkAt(ser[id],dt))one++;else{fs+=m;fn++}}
+    D.herdDay[dt]={tot:tot+un,cows:n,avg:fn?fs/fn:null,avgN:fn,un,both,one};
   }
   // ochrona przed niepełnym dniem (np. brak porannego udoju w danych): weź poprzedni pełny dzień
   D.skip=null;
@@ -2328,26 +2334,29 @@ function renderDzis(){
   const wr=stWrong(),H=ixHeats(),NE=ixNotEating();
   const nW=C.items.filter(x=>x.t==='wyc').length,nZ=C.items.filter(x=>x.t==='zas').length,nToday=(byDay[T]||[]).length;
   const dP=HC.dPct;
+  const AV={g1:0,g2:0,inne:0};
+  for(const id in D.ser){if(id==='0')continue;const r=D.ser[id][R];if(!(r&&r.m>0)||oneMilkAt(D.ser[id],R))continue;
+    const k=IXL.ix2app[id],c=k&&S.farm.cows[k],g=c?gOf(c):'';if(g==='g1'||g==='g2')AV[g]++;else AV.inne++}
   $('#main').innerHTML=`${freshBar()}
   ${heatCard(H)}
   ${autoMovesNote()}
+  ${fold('mleko',{ic:'🥛',title:`Mleko stada ${fD2(R)}: ${fNum(hd.tot,0)} kg`,sub:`średnio ${fNum(hd.avg)} kg na krowę${dP!=null?` · ${dP>0?'▲ +':dP<0?'▼ ':''}${fNum(dP,1)}% wobec 7 dni`:''}`,open:false,
+    body:`<div class="tiles">
+    <div class="tile"><span class="muted">Mleko stada ${fD2(R)}</span><b>${fNum(hd.tot,0)} kg</b><span class="sub">${HC.dPct!=null?`te same krowy (${HC.same.length}): ${HC.dPct>0?`<span class="up">▲ +${fNum(HC.dPct,1)}%</span>`:HC.dPct<0?`<span class="down">▼ ${fNum(HC.dPct,1)}%</span>`:'= 0%'} vs ich 7 dni`:''}${HC.gone.length?`<br>ubyło ${HC.gone.length} (−${fNum(HC.gone.reduce((a,x)=>a+x.pa,0),0)} kg${HC.gone.filter(x=>x.dry).length?`, w tym zasuszone ${HC.gone.filter(x=>x.dry).length}`:''})`:''}${HC.fresh.length?` · świeże ${HC.fresh.length} (+${fNum(HC.fresh.reduce((a,x)=>a+x.mR,0),0)} kg)`:''}${HC.drying.length?` · przed zasuszeniem ${HC.drying.length}`:''}</span></div>
+    <div class="tile"><span class="muted">Średnio na krowę</span><b>${fNum(hd.avg)} kg</b><span class="sub">${HC.dPer!=null?`te same krowy ${HC.dPer>=0?'+':''}${fNum(HC.dPer,1)} kg · `:''}dojonych ${hd.cows||0}<br>w średniej ${hd.avgN||0}: G1 ${AV.g1}, G2 ${AV.g2}${AV.inne?`, poza G1/G2 ${AV.inne}`:''}${hd.one?` · ${hd.one} z jednym udojem – pominięte`:''}</span></div>
+    ${groupTile('g1',HC)}${groupTile('g2',HC)}
+    </div>
+    <h3 style="margin:4px 0 6px">Ostatnie 30 dni</h3><div class="chart-box sm"><canvas id="chHerd"></canvas></div>
+    ${A.un>20?`<p class="muted" style="margin:6px 0 0">W tym mleko z krów nierozpoznanych w hali: <b>${fNum(A.un,0)} kg</b>. Jeśli to się powtarza, sprawdź respondery.</p>`:''}`})}
+  ${freshFold()}
   ${fold('alerty',{ic:'🔍',title:'Krowy do sprawdzenia',sub:shown.length?'mleko, przeżuwanie albo ruch inne niż zwykle u tej krowy':'wszystkie krowy w normie',n:shown.length||null,tone:shown.length?'r':'g',open:shown.length>0,
     body:`<p class="muted">Każdą krowę porównuję z <b>jej własną normą</b> z poprzednich 7 dni. Dotknij numer, żeby otworzyć kartę krowy. „Sprawdzone” chowa krowę do jutra.</p>
     ${shown.length?`<div class="alist">${shown.map(a=>`<div class="aitem s${Math.min(a.sev,4)}">${nrLink(a.id)}<div class="ar">${a.reasons.map(r=>`<div class="rs ${r.c}">${esc(r.t)}</div>`).join('')}<div class="muted">${grpOf(a.id)} ${a.dim!=null?`dzień laktacji ${a.dim}`:''}</div></div><button class="btn sm" data-ok="${esc(a.id)}">Sprawdzone</button></div>`).join('')}</div>`:'<p>Wszystkie krowy w normie. 👍</p>'}
     ${nHid?`<button class="btn sm" id="showHid" style="margin-top:10px">Pokaż sprawdzone (${nHid})</button>`:''}`})}
-  ${freshFold()}
   ${NE.length?fold('niejedza',{ic:'🌾',title:'Grupa 1: nie jedzą ze stacji',sub:'zjadają mniej niż połowę dawki, choć są dojone',n:NE.length,tone:'a',open:true,body:notEatCard().replace(/^<div class="card stwarn"><h2[^>]*>.*?<\/h2>/,'<div>')}):''}
   ${wr.length?fold('stacja',{ic:'⚠️',title:'Sprawdź przypisanie do grupy',sub:'pobierają paszę ze stacji, a nie są w Grupie 1',n:wr.length,tone:'a',open:true,
     body:`<div class="ids">${wr.map(c=>nrLink(lac(c).id)).join('')}</div><div class="muted" style="margin-top:6px">${wr.map(c=>`${esc(c.nr??'?')}: ${esc(moveTxt(c)||'bez zapisanego przeniesienia')}`).join(' · ')}</div><button class="btn" style="margin-top:10px;min-height:44px" onclick="goTab('grupy')">Popraw w Grupach</button>`}):''}
-  ${fold('mleko',{ic:'🥛',title:`Mleko stada ${fD2(R)}: ${fNum(hd.tot,0)} kg`,sub:`średnio ${fNum(hd.avg)} kg na krowę${dP!=null?` · ${dP>0?'▲ +':dP<0?'▼ ':''}${fNum(dP,1)}% wobec 7 dni`:''}`,open:false,
-    body:`<div class="tiles">
-    <div class="tile"><span class="muted">Mleko stada ${fD2(R)}</span><b>${fNum(hd.tot,0)} kg</b><span class="sub">${HC.dPct!=null?`te same krowy (${HC.same.length}): ${HC.dPct>0?`<span class="up">▲ +${fNum(HC.dPct,1)}%</span>`:HC.dPct<0?`<span class="down">▼ ${fNum(HC.dPct,1)}%</span>`:'= 0%'} vs ich 7 dni`:''}${HC.gone.length?`<br>ubyło ${HC.gone.length} (−${fNum(HC.gone.reduce((a,x)=>a+x.pa,0),0)} kg${HC.gone.filter(x=>x.dry).length?`, w tym zasuszone ${HC.gone.filter(x=>x.dry).length}`:''})`:''}${HC.fresh.length?` · świeże ${HC.fresh.length} (+${fNum(HC.fresh.reduce((a,x)=>a+x.mR,0),0)} kg)`:''}${HC.drying.length?` · przed zasuszeniem ${HC.drying.length}`:''}</span></div>
-    <div class="tile"><span class="muted">Średnio na krowę</span><b>${fNum(hd.avg)} kg</b><span class="sub">${HC.dPer!=null?`te same krowy ${HC.dPer>=0?'+':''}${fNum(HC.dPer,1)} kg`:''} · dojonych ${hd.cows||0}</span></div>
-    ${groupTile('g1',HC)}${groupTile('g2',HC)}
-    <div class="tile" id="wxTile"><span class="muted">Upał (THI) – prognoza</span><b>…</b><span class="sub">ładuję pogodę</span></div>
-    </div>
-    <h3 style="margin:4px 0 6px">Ostatnie 30 dni</h3><div class="chart-box sm"><canvas id="chHerd"></canvas></div>
-    ${A.un>20?`<p class="muted" style="margin:6px 0 0">W tym mleko z krów nierozpoznanych w hali: <b>${fNum(A.un,0)} kg</b>. Jeśli to się powtarza, sprawdź respondery.</p>`:''}`})}
+  ${fold('upal',{ic:'☀️',title:'Upał (THI) – prognoza 4 dni',sub:'ładuję prognozę…',open:false,body:'<div id="wxBody"><p class="muted">Ładuję prognozę…</p></div>'})}
   ${fold('kal',{ic:'📅',title:'Kalendarz – 14 dni',sub:[nToday?`dziś: ${nToday}`:'',nW?`wycielenia: ${nW}`:'',nZ+C.late.length?`zasuszenia: ${nZ+C.late.length}`:'',ptNow.length?`do badania: ${ptNow.length}`:'',C.ready.length?`do krycia: ${C.ready.length}`:''].filter(Boolean).join(' · ')||'nic zaplanowanego',n:C.late.length||null,tone:C.late.length?'a':'',open:false,
     body:`${C.late.length?`<div class="late"><b>Zasuszenie zaległe (${C.late.length})</b><div class="muted">Cielne, do wycielenia mniej niż ${s.dniZasuszenia} dni, a wciąż dojone. Liczba przy numerze to dni opóźnienia.</div><div class="ids" style="margin-top:6px">${C.late.map(x=>nrLink(x.id,` <small>${dayDiff(x.d,T)} d.</small>`)).join('')}</div></div>`:''}
       ${Object.keys(byDay).length?Object.entries(byDay).map(([d,l])=>`<div class="cal-d${d<T?' past':''}"><b>${dayName(d)}</b><div>${l.map(x=>`<div class="cal-i ${x.t}">${nrLink(x.id)} ${esc(x.txt)}</div>`).join('')}</div></div>`).join(''):'<p class="muted">Nic zaplanowanego na najbliższe 14 dni.</p>'}
@@ -2376,15 +2385,17 @@ function renderDzis(){
       scales:{y:{beginAtZero:false,title:{display:true,text:'kg stada'}},y1:{position:'right',grid:{drawOnChartArea:false},title:{display:true,text:'kg/krowę'}}}}}));
   }});
 
-  // pogoda
+  // pogoda: sekcja „Upał” (nagłówek i treść uzupełniam po pobraniu prognozy)
+  const wxSet=(sub,html)=>{const f=document.querySelector('details[data-fold="upal"]');if(!f)return null;f.querySelector('.f-t span').textContent=sub;const b=$('#wxBody');if(b)b.innerHTML=html;return f};
   wxGet().then(W=>{
-    const el=$('#wxTile');if(!el)return;
     const nx=[0,1,2,3].map(i=>addDays(T,i)).map(d=>({d,w:W[d]})).filter(x=>x.w);
-    if(!nx.length){el.querySelector('b').textContent='–';el.querySelector('.sub').textContent='brak prognozy';return}
-    const mx=nx.reduce((a,b)=>b.w.thi>a.w.thi?b:a);
-    el.className='tile '+(mx.w.thi>=68?'warnt':'');
-    el.innerHTML=`<span class="muted">Upał (THI) – prognoza</span><b class="thi-${thiCls(mx.w.thi)}">${fNum(mx.w.thi,0)}</b><span class="sub">${mx.w.thi>=68?`stres cieplny ${dayName(mx.d).toLowerCase()} (${fNum(mx.w.t,0)}°C)`:'bez stresu cieplnego w 4 dni'} · ${nx.map(x=>`${dayName(x.d)} ${fNum(x.w.thi,0)}`).join(', ')}</span>`;
-  }).catch(e=>{const el=$('#wxTile');if(el){el.querySelector('b').textContent='–';el.querySelector('.sub').textContent='brak połączenia z serwisem pogody'}});
+    if(!nx.length){wxSet('brak prognozy','<p class="muted">Brak prognozy pogody.</p>');return}
+    const mx=nx.reduce((a,b)=>b.w.thi>a.w.thi?b:a),hot=mx.w.thi>=68,tc=thiCls(mx.w.thi);
+    const f=wxSet(hot?`stres cieplny ${dayName(mx.d).toLowerCase()}: THI ${fNum(mx.w.thi,0)} (${fNum(mx.w.t,0)}°C)`:`bez stresu cieplnego · najwyżej THI ${fNum(mx.w.thi,0)}`,
+      `<div class="wxl">${nx.map(x=>`<div><b>${dayName(x.d)}</b><span class="thi-${thiCls(x.w.thi)}">THI ${fNum(x.w.thi,0)}</span><span class="muted">${fNum(x.w.t,0)}°C · wilgotność ${fNum(x.w.rh,0)}%</span></div>`).join('')}</div>
+      <p class="muted" style="margin-top:8px">THI poniżej 68 – bez stresu. 68–71 – początek stresu cieplnego: krowy mniej jedzą i mniej doją. 72 i więcej – wyraźny stres.</p>`);
+    if(f&&hot){f.classList.add('t-'+tc);f.querySelector('summary').insertAdjacentHTML('beforeend',`<span class="f-n ${tc}">${fNum(mx.w.thi,0)}</span>`)}
+  }).catch(e=>{wxSet('brak połączenia z serwisem pogody','<p class="muted">Nie udało się pobrać prognozy. Spróbuj później.</p>')});
 }
 
 /* ================== ROZRÓD STADA: wyniki z Infodexu (ostatnie 12 miesięcy) ================== */
