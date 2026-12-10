@@ -414,7 +414,7 @@ const firebaseConfig={
 // Na Firebase Hosting (…web.app / …firebaseapp.com) logowanie idzie przez ten sam adres – działa też w Safari i w zainstalowanej aplikacji
 if(/\.(web\.app|firebaseapp\.com)$/.test(location.hostname))firebaseConfig.authDomain=location.hostname;
 const LOCAL=!firebaseConfig.apiKey||firebaseConfig.apiKey.startsWith('WKLEJ');
-const APP_VER='0.13.1';
+const APP_VER='0.13.2';
 const FARM={id:'formela',name:'Formela Adam'};
 
 /* ===== PARSER PLIKU SOL ===== */
@@ -815,13 +815,14 @@ async function afterLogin(){
   let f=await Store.loadFarm(FARM.id);
   if(!f){await Store.createFarm(FARM.id,FARM.name);f=await Store.loadFarm(FARM.id)}
   S.farm=f;render();
-  ixLoad();
+  ixLoad();ixWatch();
 }
 
 /* ================== NAWIGACJA ================== */
 $('#tabs').onclick=e=>{const b=e.target.closest('button');if(!b||!tabOk(b.dataset.t))return;S.tab=b.dataset.t;
   document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));S.selMode=false;S.sel.clear();render();window.scrollTo(0,0)};
 function render(){
+  S.ixPending=false;
   S.charts.forEach(c=>c.destroy());S.charts=[];
   if(!S.farm)return;
   LACC.clear();if(ixHas()){IX.d._dry=null;ixL();if(!S.autoBusy)setTimeout(runAutoGroups,0)}
@@ -835,7 +836,7 @@ function openModal(html,o={}){
   const bg=$('#modalRoot .modal-bg');
   bg.onclick=e=>{if(e.target===bg||e.target.closest('[data-close]'))closeModal()};
 }
-function closeModal(){if(S.lockModal)return;S.mCharts.forEach(c=>c.destroy());S.mCharts=[];$('#modalRoot').innerHTML=''}
+function closeModal(){if(S.lockModal)return;S.mCharts.forEach(c=>c.destroy());S.mCharts=[];$('#modalRoot').innerHTML='';if(S.ixPending){S.ixPending=false;setTimeout(ixRerender,0)}}
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
 
 /* ================== ZAKŁADKA: DOSTĘP (tylko twórca) ================== */
@@ -1785,8 +1786,8 @@ const pct=(a,b)=>a!=null&&b?Math.round((a/b-1)*100):null;
 /* obroża: wartość przeliczona na pełną dobę, gdy zapisano co najmniej min z 12 dwugodzinnych okresów */
 const perDay=(x,f,nf,min=10)=>x&&x[nf]>=min&&x[f]!=null?x[f]*12/x[nf]:null;
 
-async function ixLoad(){
-  if(IX.loading)return;IX.loading=true;
+async function ixLoad(auto=false){
+  if(IX.loading){IX.again=true;return}IX.loading=true;
   try{
     let kv={},days={};
     try{kv=await IXDB.getAll('kv');days=await IXDB.getAll('days')}catch(e){console.warn('IX cache',e)}
@@ -1808,13 +1809,36 @@ async function ixLoad(){
           IX.meta=m;IX.herd=h.exists?h.data():null;IX.events=e.exists?(e.data().list||[]):[];IX.days=days;IX.feed=fd.exists?fd.data():null;IX.herdlog=hl.exists?(hl.data().list||[]):[];
           try{await IXDB.putMany('days',nd);await IXDB.putMany('kv',{meta:m,herd:IX.herd,events:{list:IX.events},feed:IX.feed,herdlog:{list:IX.herdlog}})}catch(err){console.warn(err)}
           ixBuild();ixRerender();
+          if(auto)toast(`Nowe dane z obory (wysłane ${fD2((m.at||'').slice(0,10))} ${(m.at||'').slice(11,16)}) – ${S.ixPending?'pokażę je po zamknięciu okna / skończeniu wpisywania':'ekran odświeżony'}`,6000);
         }
       }
     }
   }catch(e){console.error(e);toast('Nie udało się pobrać danych z Infodexu: '+e.message,5000)}
-  finally{IX.loading=false}
+  finally{IX.loading=false;if(IX.again){IX.again=false;ixLoad(auto)}}
 }
-function ixRerender(){if(S.farm&&['dzis','zyw','grupy','stado','woz'].includes(S.tab)&&!$('#modalRoot .modal'))render()}
+/* Automatyczne odświeżanie: agent po każdej wysyłce zapisuje na końcu ix/meta. Otwarta aplikacja nasłuchuje tego
+   jednego dokumentu i sama dociąga nowe dane (np. komputer w oborze z aplikacją otwartą cały dzień). */
+let IX_UNSUB=null;
+function ixWatch(){
+  if(LOCAL||!db||IX_UNSUB)return;
+  IX_UNSUB=db.collection('farms').doc(S.farmId).collection('ix').doc('meta').onSnapshot(sn=>{
+    if(!sn.exists||sn.metadata.fromCache)return;
+    const m=sn.data();if(IX.meta&&IX.meta.at===m.at&&IX.meta.imported===m.imported)return;
+    ixLoad(true);
+  },e=>console.warn('nasłuch danych z obory',e));
+}
+/* nowa data o północy: przeliczam „Dziś”, kalendarz itp. bez nowej wysyłki */
+let RENDER_DAY=todayISO();
+setInterval(()=>{if(todayISO()!==RENDER_DAY){RENDER_DAY=todayISO();ixRerender()}},10*60*1000);
+/* po zakończeniu wpisywania pokazuję dane, które przyszły w trakcie */
+document.addEventListener('focusout',()=>setTimeout(()=>{if(S.ixPending&&!editingNow()){S.ixPending=false;ixRerender()}},300));
+function editingNow(){const a=document.activeElement;return !!(a&&$('#main')&&$('#main').contains(a)&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))}
+function ixRerender(){
+  if(!S.farm||!['dzis','zyw','grupy','stado','woz'].includes(S.tab))return;
+  // nie przerywam pracy: otwarte okno albo wpisywanie – odświeżę, gdy skończysz
+  if($('#modalRoot .modal')||editingNow()||S.selMode){S.ixPending=true;return}
+  RENDER_DAY=todayISO();render();
+}
 const ixHas=()=>!!(IX.d&&IX.d.dates.length);
 
 function ixBuild(){
